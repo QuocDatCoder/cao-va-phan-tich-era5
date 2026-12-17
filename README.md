@@ -130,32 +130,54 @@ Hai giao diện React dùng chung FastAPI; API dùng PostgreSQL. PostgreSQL lưu
 | `tests/`, `web/tests/`, `scripts/` | 147 ca kiểm thử tự động (114 backend + 33 frontend) và công cụ vận hành |
 | `Latex_Report/`, `Latex_Guide/`, `PowerPoint/` | Báo cáo Seminar (92 trang), Tài liệu User & Dev (19 trang) và Slide thuyết trình (14 slide) |
 
-## Trợ lý AI cục bộ ERA v2 (Tùy chọn bật Tầng 2 GPU qua Ollama)
+## Trợ lý AI cục bộ ERA v2 (Huấn luyện trên Kaggle & Bật Tầng 2 GPU qua Ollama)
 
-Mặc định khi chạy `docker compose up -d`, **Tầng 1 (ML Core CPU)** và **510 thẻ tri thức RAG** hoạt động ngay lập tức không cần GPU (`mode: ml_fallback`). Để bật thêm **Tầng 2 (`ERA-VN-3B` trên GPU cục bộ)**:
+Mặc định khi chạy `docker compose up -d`, **Tầng 1 (ML Core CPU)** và **510 thẻ tri thức RAG** hoạt động ngay lập tức không cần GPU (`mode: ml_fallback`). Để **tự huấn luyện Tầng 2 (`ERA-VN-3B`) miễn phí trên Kaggle GPU T4** và chạy cục bộ qua Ollama:
 
-### Cài đặt lần đầu
-1. Cài [Ollama](https://ollama.com/) trên máy host (`winget install Ollama.Ollama` trên Windows) và đặt tệp trọng số `era-vn-3b-Q4_K_M.gguf` (`1,80 GB`) vào thư mục `ml/ollama/`.
-2. Lưu cố định biến môi trường để Docker gọi được vào Ollama (chạy 1 lần duy nhất trên Windows PowerShell):
+### 1. Xuất dữ liệu huấn luyện (nếu muốn train lại từ DB mới)
+```powershell
+python -m pip install -r requirements-ml.txt pyarrow psycopg[binary]
+python -m ml.data_loader --via-docker --db-name weatherhub_sqlite_20261202 --out ml/data/hourly_clean.parquet
+# (Tùy chọn) Huấn luyện lại Tầng 1 ML Core trên CPU:
+python -m ml.train_anomaly; python -m ml.train_forecast; python -m ml.eval_layer1
+# Sinh 2.400 mẫu SFT (2.000 train / 200 val / 200 test) và kiểm định:
+python -m ml.build_era_dataset --parquet ml/data/hourly_clean.parquet --out-dir ml/datasets --total 2400
+python -m ml.validate_dataset
+```
+
+### 2. Huấn luyện QLoRA miễn phí trên Kaggle (GPU T4 — ~35–50 phút)
+1. Đăng nhập https://www.kaggle.com và xác minh SĐT (*Settings → Phone Verification*) để mở khóa GPU.
+2. Vào **Datasets → + New Dataset**, tải lên `ml/datasets/era_sft_train.jsonl` và `ml/datasets/era_sft_val.jsonl`, đặt tên (vd `weatherhub-era-sft`) và bấm **Create**.
+3. Vào **Code → + New Notebook → File → Import Notebook**, chọn [`ml/notebooks/train_era_qwen25_3b.ipynb`](ml/notebooks/train_era_qwen25_3b.ipynb).
+4. Ở panel **Notebook Options** bên phải:
+   - **Input → + Add Input:** gắn Dataset vừa tạo ở bước 2.
+   - **Accelerator:** chọn **`GPU T4 x2`** (hoặc **`GPU T4`**).
+   - **Internet:** bật **`On`**.
+5. Bấm **`Save Version` → `Save & Run All (Commit)`** *(không chỉ bấm `Run All` ở Draft Session để tránh bị ngắt phiên giữa chừng)*.
+6. Khi phiên báo **Succeeded**, mở tab **Output** của Version, tải tệp `.gguf` (`~1,80 GB`), đặt vào `ml/ollama/era-vn-3b-Q4_K_M.gguf`.
+
+### 3. Nạp vào Ollama & bật Tầng 2 trên máy Windows
+1. Cài [Ollama](https://ollama.com/) (`winget install Ollama.Ollama`) và lưu cố định biến lắng nghe cho Docker (chạy **1 lần duy nhất**):
    ```powershell
    [Environment]::SetEnvironmentVariable("OLLAMA_HOST", "0.0.0.0:11434", "User")
    ```
-3. Mở terminal mới khởi chạy máy chủ Ollama và nạp model `weatherhub-era`:
+2. Mở cửa sổ PowerShell mới chạy máy chủ Ollama:
    ```powershell
    $env:OLLAMA_HOST="0.0.0.0:11434"; ollama serve
    ```
-   Mở thêm một terminal khác tại thư mục gốc repo để tạo model:
+   *(Nếu cửa sổ cũ chưa nhận lệnh `ollama`, gọi thẳng:* `$env:OLLAMA_HOST="0.0.0.0:11434"; & "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe" serve` *)*
+3. Mở thêm một cửa sổ PowerShell khác tại thư mục gốc repo để nạp model `weatherhub-era`:
    ```powershell
    .\ml\ollama\setup_era_ollama.ps1
-   # Hoặc chạy thủ công: ollama create weatherhub-era -f ml/ollama/Modelfile
+   # Hoặc chạy thủ công: cd ml\ollama; ollama create weatherhub-era -f Modelfile
    ```
 
-### Bật lại sau khi khởi động lại máy
-Chỉ cần chạy lại Ollama (mở ứng dụng Ollama nếu đã đặt biến `OLLAMA_HOST` cố định ở bước 2, hoặc chạy 1 dòng lệnh):
+### 4. Bật lại sau khi khởi động lại máy
+Chỉ cần chạy lại Ollama (mở ứng dụng Ollama nếu đã lưu biến `OLLAMA_HOST` cố định, hoặc chạy 1 dòng lệnh):
 ```powershell
-$env:OLLAMA_HOST="0.0.0.0:11434"; ollama serve
+$env:OLLAMA_HOST="0.0.0.0:11434"; & "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe" serve
 ```
-Kiểm tra trong khung chat ERA hiện nhãn xanh **`ERA-3B cục bộ`** (hoặc bên Admin `/era` hiện **Hybrid GPU**) và lệnh `ollama ps` báo đang nạp `weatherhub-era` trên GPU. Chi tiết huấn luyện xem tại [`ml/ollama/README.md`](ml/ollama/README.md) và [`era.md`](era.md).
+Kiểm tra trong khung chat ERA hiện nhãn xanh **`ERA-3B cục bộ`** (hoặc bên Admin `/era` hiện **Hybrid GPU**) và `ollama ps` báo đang nạp `weatherhub-era` trên GPU. Xem hướng dẫn đầy đủ kèm Google Colab và bảng xử lý lỗi tại [`ml/ollama/README.md`](ml/ollama/README.md) và thiết kế chi tiết tại [`era.md`](era.md).
 
 ## Đánh giá SOLID
 
